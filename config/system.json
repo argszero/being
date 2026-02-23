@@ -1,0 +1,39 @@
+{
+  "timeline": {
+    "scheduling_strategy": "round_robin",
+    "max_concurrent_beings": 10,
+    "beat_execution": {
+      "description": "Beat无全局超时，工具设计保证可完成性。详见Tool Design Principles",
+      "tool_completion_guarantee": "所有工具必须在设计上保证可完成性，通过内部超时机制实现"
+    }
+  },
+
+  "storage": {
+    "type": "filesystem",
+    "base_path": "~/.being",
+    "compression": true
+  },
+
+  "monitoring": {
+    "logging": {
+      "level": "info",
+      "format": "json",
+      "output": "file://logs/being.log"
+    },
+    "metrics": {
+      "enabled": true,
+      "prometheus_port": 9090
+    }
+  },
+
+  "security": {
+    "api_authentication": {
+      "enabled": false,
+      "jwt_secret": "${JWT_SECRET}"
+    },
+    "rate_limiting": {
+      "enabled": true,
+      "requests_per_minute": 100
+    }
+  }
+}

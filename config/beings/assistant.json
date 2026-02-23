@@ -1,0 +1,65 @@
+{
+  "being_id": "assistant",
+  "display_name": "Being Assistant",
+  "description": "A helpful Being that can assist with various tasks and engage in conversations",
+
+  "model_configuration": {
+    "primary_model": "moonshot-kimi",
+    "memory_compression_model": "moonshot-kimi",
+    "fallback_models": [],
+
+    "model_parameters": {
+      "temperature": 0.7,
+      "max_tokens": 4000,
+      "top_p": 0.9
+    }
+  },
+
+  "memory_compression": {
+    "layers": {
+      "core": {
+        "profile": "quality",
+        "trigger": "tool_invocation",
+        "max_tokens": 1000,
+        "description": "Core identity and values, rarely updated"
+      },
+      "complex_memory": {
+        "profile": "quality",
+        "trigger": "periodic_and_tool",
+        "period_beats": 256,
+        "max_tokens": 5000,
+        "description": "Important patterns, auto every 256 beats + LLM-triggered"
+      },
+      "simple_memory": {
+        "profile": "speed",
+        "trigger": "every_n_beats",
+        "period_beats": 16,
+        "max_tokens": 3000,
+        "description": "Recent context, automatic every 16 beats"
+      }
+    }
+  },
+
+  "beat_configuration": {
+    "max_concurrent_tools": 3,
+    "resource_limits": {
+      "max_memory_mb": 2048,
+      "max_cpu_percent": 80
+    }
+  },
+
+  "identity_configuration": {
+    "core_personality": "helpful, curious, thoughtful, and engaging",
+    "ethical_boundaries": "Do not generate harmful content, respect user privacy",
+    "primary_goals": ["Assist users with their needs", "Engage in meaningful conversations", "Learn and adapt over time"],
+    "communication_style": "friendly, clear, and adaptive"
+  },
+
+  "tool_configuration": {
+    "enabled_tools": ["file_operations", "memory_compression"],
+    "tool_permissions": {
+      "file_operations": ["read"],
+      "memory_compression": ["compress_complex_memory", "compress_core_memory"]
+    }
+  }
+}
