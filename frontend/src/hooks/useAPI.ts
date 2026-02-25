@@ -49,14 +49,7 @@ export async function stopTimeline(universeId: string) {
 }
 
 export async function getTimelineStatus(universeId: string) {
-  try {
-    const response = await api.get(`/universes/${universeId}/timeline/status`)
-    return response.data
-  } catch (error) {
-    console.error('Failed to get timeline status:', error)
-    // Return a default value if timeline is not running
-    return { current_beat: 0, running: false }
-  }
+  return api.get(`/universes/${universeId}/timeline/status`)
 }
 
 export async function deleteUniverse(universeId: string) {

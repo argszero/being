@@ -94,6 +94,7 @@ class ToolResult:
 @dataclass
 class PerceptionEntry:
     """A single entry in the Perception History."""
+    id: str  # Unique identifier for this perception
     beat: int
     timestamp: datetime
     type: str  # 'message', 'tool_result', 'system'
@@ -104,6 +105,7 @@ class PerceptionEntry:
     @classmethod
     def from_dict(cls, data: dict) -> 'PerceptionEntry':
         return cls(
+            id=data.get('id', ''),
             beat=data.get('beat', 0),
             timestamp=datetime.fromisoformat(data.get('timestamp', datetime.utcnow().isoformat())),
             type=data.get('type', 'message'),
@@ -114,6 +116,7 @@ class PerceptionEntry:
 
     def to_dict(self) -> dict:
         return {
+            'id': self.id,
             'beat': self.beat,
             'timestamp': self.timestamp.isoformat(),
             'type': self.type,
@@ -158,6 +161,9 @@ class BeingState:
     active_conversations: list[str] = field(default_factory=list)
     current_goals: list[str] = field(default_factory=list)
 
+    # Identity configuration
+    primary_language: str = "zh"  # Primary language: "zh" for Chinese, "en" for English
+
     def to_dict(self) -> dict:
         return {
             'being_id': self.being_id,
@@ -171,7 +177,8 @@ class BeingState:
             'complex_memory_root': self.complex_memory_root,
             'eternal_memory_root': self.eternal_memory_root,
             'active_conversations': self.active_conversations,
-            'current_goals': self.current_goals
+            'current_goals': self.current_goals,
+            'primary_language': self.primary_language
         }
 
     @classmethod
@@ -188,7 +195,8 @@ class BeingState:
             complex_memory_root=data.get('complex_memory_root'),
             eternal_memory_root=data.get('eternal_memory_root'),
             active_conversations=data.get('active_conversations', []),
-            current_goals=data.get('current_goals', [])
+            current_goals=data.get('current_goals', []),
+            primary_language=data.get('primary_language', 'zh')
         )
 
 
@@ -226,8 +234,12 @@ class Being:
         )
 
     def get_perception_history_path(self) -> Path:
-        """Get the path to the perception history file."""
-        return self.storage_path / 'perception_history.jsonl'
+        """Get the path to the perception history directory."""
+        return self.storage_path / 'perception_history'
+
+    def get_perception_history_beat_path(self, beat: int) -> Path:
+        """Get the path to a specific beat's perception history folder."""
+        return self.storage_path / 'perception_history' / f'beat_{beat:04d}'
 
     def get_memory_path(self, layer: str) -> Path:
         """Get the path to a memory layer storage."""

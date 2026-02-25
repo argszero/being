@@ -11,32 +11,74 @@ from .models import PerceptionEntry, Message, ToolResult
 
 class PerceptionHistory:
     """
-    Manages the Perception History for a Being.
-    - Append-only log of all perceptions
-    - JSON Lines format for easy parsing
-    - Source of truth for memory compression
+    Manages the Perception History for a Being using per-beat folder structure.
+
+    Storage structure:
+        perception_history/
+        ├── beat_0001/
+        │   ├── perceptions.jsonl   <- Perceptions for beat 1 (JSON Lines)
+        │   ├── processed           <- Empty file, exists if processed
+        │   ├── llm_req.json        <- LLM request data (optional)
+        │   └── llm_res.json        <- LLM response data (optional)
+        ├── beat_0002/
+        │   ├── perceptions.jsonl
+        │   ├── processed
+        │   ├── llm_req.json
+        │   └── llm_res.json
+        └── ...
+
+    - Each beat has its own folder
+    - 'perceptions.jsonl' contains all perceptions for that beat (JSON Lines)
+    - 'processed' is an empty file that exists if the beat has been processed
+    - 'llm_req.json' stores the LLM request data for debugging/auditing
+    - 'llm_res.json' stores the LLM response data for debugging/auditing
     """
 
     def __init__(self, storage_path: Path):
         self.storage_path = storage_path
-        self.file_path = storage_path / 'perception_history.jsonl'
+        self.perception_history_path = storage_path / 'perception_history'
+
+    def _get_beat_folder(self, beat: int) -> Path:
+        """Get the folder path for a specific beat."""
+        return self.perception_history_path / f'beat_{beat:04d}'
+
+    def _get_perceptions_file(self, beat: int) -> Path:
+        """Get the perceptions.jsonl file path for a specific beat."""
+        return self._get_beat_folder(beat) / 'perceptions.jsonl'
+
+    def _get_processed_marker(self, beat: int) -> Path:
+        """Get the processed marker file path for a specific beat."""
+        return self._get_beat_folder(beat) / 'processed'
 
     def append(self, entry: PerceptionEntry) -> None:
-        """Append a perception entry to the history."""
-        self.storage_path.mkdir(parents=True, exist_ok=True)
+        """Append a perception entry to the history.
 
-        with open(self.file_path, 'a') as f:
+        Writes to the appropriate beat folder and removes the processed marker
+        to indicate this beat needs reprocessing.
+        """
+        beat_folder = self._get_beat_folder(entry.beat)
+        beat_folder.mkdir(parents=True, exist_ok=True)
+
+        perceptions_file = beat_folder / 'perceptions.jsonl'
+
+        # Append perception to the file
+        with open(perceptions_file, 'a') as f:
             f.write(entry.to_json_line() + '\n')
+
+        # Remove processed marker to indicate this beat needs reprocessing
+        processed_marker = beat_folder / 'processed'
+        if processed_marker.exists():
+            processed_marker.unlink()
 
     def append_message(self, beat: int, message: Message) -> None:
         """Append a message perception."""
         entry = PerceptionEntry(
+            id=message.id,
             beat=beat,
             timestamp=message.timestamp,
             type='message',
             source=message.source,
             content={
-                'id': message.id,
                 'type': message.type,
                 'content': message.content
             },
@@ -47,6 +89,7 @@ class PerceptionHistory:
     def append_tool_result(self, beat: int, result: ToolResult) -> None:
         """Append a tool result perception."""
         entry = PerceptionEntry(
+            id=str(uuid.uuid4()),
             beat=beat,
             timestamp=result.timestamp,
             type='tool_result',
@@ -65,6 +108,7 @@ class PerceptionHistory:
     def append_system_notification(self, beat: int, notification: str, context: dict = None) -> None:
         """Append a system notification."""
         entry = PerceptionEntry(
+            id=str(uuid.uuid4()),
             beat=beat,
             timestamp=datetime.utcnow(),
             type='system',
@@ -74,84 +118,15 @@ class PerceptionHistory:
         )
         self.append(entry)
 
-    def read_since(self, beat: int, last_timestamp: str = None) -> list[PerceptionEntry]:
-        """Read all perceptions since a given beat and optional timestamp.
-
-        Uses (beat, timestamp) composite to handle multiple perceptions at same beat.
-        """
-        import logging
-        logger = logging.getLogger(__name__)
-
+    def read_beat(self, beat: int) -> list[PerceptionEntry]:
+        """Read all perceptions for a specific beat."""
         entries = []
 
-        if not self.file_path.exists():
-            logger.warning(f"[PerceptionHistory] File not found: {self.file_path}")
+        perceptions_file = self._get_perceptions_file(beat)
+        if not perceptions_file.exists():
             return entries
 
-        total_lines = 0
-        matched_lines = 0
-
-        with open(self.file_path, 'r') as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-
-                total_lines += 1
-
-                try:
-                    data = json.loads(line)
-                    entry = PerceptionEntry.from_dict(data)
-                    entry_ts = entry.timestamp.isoformat() if entry.timestamp else ""
-
-                    # Use composite key: beat > query_beat OR (beat == query_beat AND timestamp > query_timestamp)
-                    if entry.beat > beat:
-                        entries.append(entry)
-                        matched_lines += 1
-                    elif entry.beat == beat and last_timestamp:
-                        if entry_ts > last_timestamp:
-                            entries.append(entry)
-                            matched_lines += 1
-                except (json.JSONDecodeError, KeyError):
-                    continue
-
-        if total_lines > 0:
-            logger.info(f"[PerceptionHistory] read_since(beat={beat}, last_timestamp={last_timestamp}): total_lines={total_lines}, matched={matched_lines}")
-
-        return entries
-
-    def read_range(self, start_beat: int, end_beat: int) -> list[PerceptionEntry]:
-        """Read perceptions in a beat range."""
-        entries = []
-
-        if not self.file_path.exists():
-            return entries
-
-        with open(self.file_path, 'r') as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-
-                try:
-                    data = json.loads(line)
-                    entry = PerceptionEntry.from_dict(data)
-                    if start_beat <= entry.beat <= end_beat:
-                        entries.append(entry)
-                except (json.JSONDecodeError, KeyError):
-                    continue
-
-        return entries
-
-    def get_last_n(self, n: int) -> list[PerceptionEntry]:
-        """Get the last N perception entries."""
-        entries = []
-
-        if not self.file_path.exists():
-            return entries
-
-        # Read all entries and get last N
-        with open(self.file_path, 'r') as f:
+        with open(perceptions_file, 'r') as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -161,21 +136,175 @@ class PerceptionHistory:
                     data = json.loads(line)
                     entry = PerceptionEntry.from_dict(data)
                     entries.append(entry)
-                except (json.JSONDecodeError, KeyError):
+                except json.JSONDecodeError:
                     continue
 
-        return entries[-n:] if n < len(entries) else entries
+        return entries
+
+    def read_unprocessed_beats(self) -> dict[int, list[PerceptionEntry]]:
+        """Read all unprocessed beats.
+
+        Returns a dict mapping beat numbers to their perceptions.
+        Unprocessed beats are those without a 'processed' marker file.
+        """
+        import logging
+        logger = logging.getLogger(__name__)
+
+        result = {}
+
+        if not self.perception_history_path.exists():
+            return result
+
+        # Scan all beat folders
+        for beat_folder in self.perception_history_path.iterdir():
+            if not beat_folder.is_dir():
+                continue
+
+            # Parse beat number from folder name (beat_{n:04d})
+            try:
+                beat = int(beat_folder.name.split('_')[1])
+            except (IndexError, ValueError):
+                continue
+
+            # Check if this beat has been processed
+            processed_marker = beat_folder / 'processed'
+            if processed_marker.exists():
+                continue  # Skip processed beats
+
+            # Read perceptions for this beat
+            perceptions = self.read_beat(beat)
+            if perceptions:
+                result[beat] = perceptions
+                logger.info(f"[PerceptionHistory] Found unprocessed beat {beat} with {len(perceptions)} perceptions")
+
+        return result
+
+    def mark_beat_processed(self, beat: int) -> None:
+        """Mark a beat as processed by creating the processed marker file."""
+        beat_folder = self._get_beat_folder(beat)
+        if not beat_folder.exists():
+            return
+
+        processed_marker = beat_folder / 'processed'
+        processed_marker.touch()
+
+    def save_llm_request(self, beat: int, request_data: dict) -> None:
+        """Save LLM request data for a beat."""
+        beat_folder = self._get_beat_folder(beat)
+        if not beat_folder.exists():
+            return
+
+        req_file = beat_folder / 'llm_req.json'
+        with open(req_file, 'w') as f:
+            json.dump(request_data, f, indent=2, ensure_ascii=False)
+
+    def save_llm_response(self, beat: int, response_data: dict) -> None:
+        """Save LLM response data for a beat."""
+        beat_folder = self._get_beat_folder(beat)
+        if not beat_folder.exists():
+            return
+
+        res_file = beat_folder / 'llm_res.json'
+        with open(res_file, 'w') as f:
+            json.dump(response_data, f, indent=2, ensure_ascii=False)
+
+    def save_simple_memory_llm_request(self, beat: int, request_data: dict) -> None:
+        """Save Simple Memory compression LLM request data for a beat."""
+        beat_folder = self._get_beat_folder(beat)
+        if not beat_folder.exists():
+            return
+
+        req_file = beat_folder / 'simple_memory_llm_req.json'
+        with open(req_file, 'w') as f:
+            json.dump(request_data, f, indent=2, ensure_ascii=False)
+
+    def save_simple_memory_llm_response(self, beat: int, response_data: dict) -> None:
+        """Save Simple Memory compression LLM response data for a beat."""
+        beat_folder = self._get_beat_folder(beat)
+        if not beat_folder.exists():
+            return
+
+        res_file = beat_folder / 'simple_memory_llm_res.json'
+        with open(res_file, 'w') as f:
+            json.dump(response_data, f, indent=2, ensure_ascii=False)
+
+    def read_since(self, beat: int, last_timestamp: str = None) -> list[PerceptionEntry]:
+        """Read all perceptions since a given beat.
+
+        This method reads all unprocessed beats and filters by beat number.
+        """
+        import logging
+        logger = logging.getLogger(__name__)
+
+        entries = []
+        unprocessed = self.read_unprocessed_beats()
+
+        for b, perceptions in unprocessed.items():
+            if b >= beat:
+                entries.extend(perceptions)
+
+        if entries:
+            logger.info(f"[PerceptionHistory] read_since(beat={beat}): found {len(entries)} perceptions in {len(unprocessed)} unprocessed beats")
+
+        return entries
+
+    def read_range(self, start_beat: int, end_beat: int) -> list[PerceptionEntry]:
+        """Read perceptions in a beat range."""
+        entries = []
+
+        for beat in range(start_beat, end_beat + 1):
+            entries.extend(self.read_beat(beat))
+
+        return entries
+
+    def get_last_n(self, n: int) -> list[PerceptionEntry]:
+        """Get the last N perception entries across all beats."""
+        entries = []
+
+        if not self.perception_history_path.exists():
+            return entries
+
+        # Get all beat numbers and sort
+        beat_numbers = []
+        for beat_folder in self.perception_history_path.iterdir():
+            if not beat_folder.is_dir():
+                continue
+            try:
+                beat = int(beat_folder.name.split('_')[1])
+                beat_numbers.append(beat)
+            except (IndexError, ValueError):
+                continue
+
+        beat_numbers.sort(reverse=True)
+
+        # Read from most recent beats until we have N entries
+        for beat in beat_numbers:
+            beat_entries = self.read_beat(beat)
+            entries.extend(beat_entries)
+            if len(entries) >= n:
+                break
+
+        return entries[-n:] if len(entries) > n else entries
 
     def get_total_count(self) -> int:
-        """Get total number of perception entries."""
-        if not self.file_path.exists():
-            return 0
-
+        """Get total number of perception entries across all beats."""
         count = 0
-        with open(self.file_path, 'r') as f:
-            for line in f:
-                if line.strip():
-                    count += 1
+
+        if not self.perception_history_path.exists():
+            return count
+
+        for beat_folder in self.perception_history_path.iterdir():
+            if not beat_folder.is_dir():
+                continue
+
+            perceptions_file = beat_folder / 'perceptions.jsonl'
+            if not perceptions_file.exists():
+                continue
+
+            with open(perceptions_file, 'r') as f:
+                for line in f:
+                    if line.strip():
+                        count += 1
 
         return count
 

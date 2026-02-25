@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Optional
 
 from config.loader import get_config_loader
 from .identity import IdentityCore
-from .memory import SimpleMemory, ComplexMemory, EternalMemory
+from .memory import HexMemoryTree, CompressionEngine, FastDecayRule, MediumDecayRule, SlowDecayRule
 from .models import Being, BeingState, BeingStatus, BeatContext, PerceptionEntry
 from .llm_client import LLMClient, BeingLLM
 
@@ -34,14 +34,70 @@ class BeingLifecycleManager:
             being.config_path.stem if being.config_path else "assistant"
         )
 
-        # Initialize memory layers
-        memory_path = being.get_memory_path("")
-        self.simple_memory = SimpleMemory(memory_path / 'simple')
-        self.complex_memory = ComplexMemory(
-            memory_path / 'complex',
-            update_period=self.config.get_complex_memory_period() if self.config else 256
+        # Initialize LLM client first (needed for memory layers)
+        models_config = self.config_loader.get_models_config()
+        model_config = models_config.get_model(
+            self.config.model_configuration.primary_model if self.config else "moonshot-kimi"
         )
-        self.eternal_memory = EternalMemory(memory_path / 'eternal')
+        if model_config:
+            api_key = model_config.api_key or os.environ.get("MOONSHOT_API_KEY")
+            base_llm_client = LLMClient(
+                base_url=model_config.base_url or "https://api.moonshot.cn/v1",
+                api_key=api_key,
+                model=model_config.model_name or "kimi-k2.5"
+            )
+            self.llm_client = BeingLLM(base_llm_client)
+        else:
+            # Fallback to environment variables
+            base_llm_client = LLMClient(
+                base_url=os.environ.get("LLM_BASE_URL", "https://api.moonshot.cn/v1"),
+                api_key=os.environ.get("MOONSHOT_API_KEY"),
+                model=os.environ.get("LLM_MODEL", "kimi-k2.5")
+            )
+            self.llm_client = BeingLLM(base_llm_client)
+
+        # Get primary language from being state (default to Chinese)
+        primary_language = being.state.primary_language or "zh"
+
+        # Initialize memory layers using HexMemoryTree
+        memory_path = being.get_memory_path("")
+        perception_history_path = being.storage_path / "perception_history"
+
+        # Simple Memory: Fast decay, updates every 16 beats
+        simple_compression = CompressionEngine(
+            FastDecayRule(primary_language=primary_language),
+            llm_client=base_llm_client,
+            model_name="speed-model"
+        )
+        self.simple_memory = HexMemoryTree(
+            storage_path=memory_path / 'simple',
+            compression_engine=simple_compression,
+            perception_history_path=perception_history_path
+        )
+
+        # Complex Memory: Medium decay, updates every 256 beats
+        complex_compression = CompressionEngine(
+            MediumDecayRule(primary_language=primary_language),
+            llm_client=base_llm_client,
+            model_name="quality-model"
+        )
+        self.complex_memory = HexMemoryTree(
+            storage_path=memory_path / 'complex',
+            compression_engine=complex_compression,
+            perception_history_path=perception_history_path
+        )
+
+        # Eternal Memory: Slow decay, LLM-triggered
+        eternal_compression = CompressionEngine(
+            SlowDecayRule(primary_language=primary_language),
+            llm_client=base_llm_client,
+            model_name="quality-model"
+        )
+        self.eternal_memory = HexMemoryTree(
+            storage_path=memory_path / 'eternal',
+            compression_engine=eternal_compression,
+            perception_history_path=perception_history_path
+        )
 
         # Identity core
         self.identity = IdentityCore(
@@ -54,26 +110,6 @@ class BeingLifecycleManager:
 
         # Beat state
         self.current_beat_context: Optional[BeatContext] = None
-
-        # Initialize LLM client
-        models_config = self.config_loader.get_models_config()
-        model_config = models_config.get_model(
-            self.config.model_configuration.primary_model if self.config else "moonshot-kimi"
-        )
-        if model_config:
-            api_key = model_config.api_key or os.environ.get("MOONSHOT_API_KEY")
-            self.llm_client = BeingLLM(LLMClient(
-                base_url=model_config.base_url or "https://api.moonshot.cn/v1",
-                api_key=api_key,
-                model=model_config.model_name or "kimi-k2.5"
-            ))
-        else:
-            # Fallback to environment variables
-            self.llm_client = BeingLLM(LLMClient(
-                base_url=os.environ.get("LLM_BASE_URL", "https://api.moonshot.cn/v1"),
-                api_key=os.environ.get("MOONSHOT_API_KEY"),
-                model=os.environ.get("LLM_MODEL", "kimi-k2.5")
-            ))
 
     async def activate(self, beat_number: int) -> BeatContext:
         """
@@ -132,36 +168,22 @@ class BeingLifecycleManager:
         return self.current_beat_context
 
     def _read_new_perceptions(self) -> list[PerceptionEntry]:
-        """Read perceptions for the current beat.
+        """Read new perceptions from perception history.
 
-        Per CLAUDE.md: One beat cycle activates all beings. Each being reads
-        perceptions tagged with the current beat number.
+        Per CLAUDE.md: Being reads all unprocessed perceptions from perception history.
+        Uses per-beat folder structure with 'processed' marker files to track state.
         """
+        from .perception import PerceptionHistory
+
+        history = PerceptionHistory(self.being.storage_path)
+
+        # Read all unprocessed beats
+        unprocessed = history.read_unprocessed_beats()
+
+        # Flatten all perceptions from unprocessed beats
         perceptions = []
-        current_beat = self.being.state.current_beat
-
-        perception_file = self.being.get_perception_history_path()
-        if not perception_file.exists():
-            return perceptions
-
-        try:
-            with open(perception_file, 'r') as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-
-                    try:
-                        data = json.loads(line)
-                        entry = PerceptionEntry.from_dict(data)
-
-                        # Read perceptions for the current beat only
-                        if entry.beat == current_beat:
-                            perceptions.append(entry)
-                    except json.JSONDecodeError:
-                        continue
-        except FileNotFoundError:
-            pass
+        for beat, beat_perceptions in sorted(unprocessed.items()):
+            perceptions.extend(beat_perceptions)
 
         return perceptions
 
@@ -190,35 +212,60 @@ class BeingLifecycleManager:
 
         logger.info(f"[Beat {beat_number}] === PHASE 2: EXECUTION (call #{count}) ===")
 
-        # Phase 2a: Process perceptions into Simple Memory
-        logger.info(f"[Beat {beat_number}] Processing {new_perceptions_count} new perceptions into Simple Memory...")
+        # Phase 2a: Ensure leaf nodes exist for this beat
+        # (Leaf nodes are references to perception_history, content is read on-demand)
+        # Every beat gets a leaf node, regardless of whether it has perceptions
+        logger.info(f"[Beat {beat_number}] Processing {new_perceptions_count} new perceptions into memory trees...")
+
+        # Create leaf node for current beat (even if no perceptions)
+        logger.info(f"[Beat {beat_number}] Creating leaf nodes for beat {beat_number}...")
+        simple_leaf = self.simple_memory.get_or_create_leaf(beat_number)
+        complex_leaf = self.complex_memory.get_or_create_leaf(beat_number)
+        eternal_leaf = self.eternal_memory.get_or_create_leaf(beat_number)
+        logger.info(f"[Beat {beat_number}] Leaf nodes created: simple={simple_leaf.node_path}, complex={complex_leaf.node_path}, eternal={eternal_leaf.node_path}")
+
         for perception in self.current_beat_context.new_perceptions:
             content = self._format_perception(perception)
-            self.simple_memory.add_perception(perception.beat, content)
             logger.debug(f"[Beat {beat_number}]   - Processed perception from {perception.source}: {content[:50]}...")
         logger.info(f"[Beat {beat_number}] Perceptions processed")
 
         # Phase 2b: Check and update Simple Memory tree (every 16 beats)
-        if self.simple_memory.should_update(self.current_beat_context.beat_number):
+        if self._should_update_simple_memory(self.current_beat_context.beat_number):
             logger.info(f"[Beat {beat_number}] Simple Memory update triggered (every 16 beats)")
             logger.info(f"[Beat {beat_number}] Updating Simple Memory tree (speed model)...")
-            self.simple_memory.update_tree(self.current_beat_context.beat_number)
-            self.simple_memory.save()
-            logger.info(f"[Beat {beat_number}] Simple Memory tree updated and saved")
+            # Compress unprocessed leaves
+            compression_results = await self.simple_memory.update_tree(self.current_beat_context.beat_number)
+            if compression_results:
+                logger.info(f"[Beat {beat_number}] Simple Memory tree updated with {len(compression_results)} compression operations")
+            else:
+                logger.info(f"[Beat {beat_number}] Simple Memory tree updated (no compression needed)")
         else:
             logger.debug(f"[Beat {beat_number}] Simple Memory update skipped (not at 16-beat boundary)")
 
         # Phase 2c: Check and update Complex Memory (every 256 beats)
-        if self.complex_memory.should_auto_update(self.current_beat_context.beat_number):
+        if self._should_update_complex_memory(self.current_beat_context.beat_number):
             logger.info(f"[Beat {beat_number}] Complex Memory update triggered (every 256 beats)")
             logger.info(f"[Beat {beat_number}] Updating Complex Memory tree (quality model)...")
-            self.complex_memory.update_tree(self.current_beat_context.beat_number)
-            self.complex_memory.save()
-            logger.info(f"[Beat {beat_number}] Complex Memory tree updated and saved")
+            compression_results = await self.complex_memory.update_tree(self.current_beat_context.beat_number)
+            if compression_results:
+                logger.info(f"[Beat {beat_number}] Complex Memory tree updated with {len(compression_results)} compression operations")
+            else:
+                logger.info(f"[Beat {beat_number}] Complex Memory tree updated (no compression needed)")
         else:
             logger.debug(f"[Beat {beat_number}] Complex Memory update skipped (not at 256-beat boundary)")
 
-        # Phase 2d: LLM decision making
+        # Phase 2d: Mark beats as processed
+        if self.current_beat_context.new_perceptions:
+            from .perception import PerceptionHistory
+            history = PerceptionHistory(self.being.storage_path)
+
+            # Get unique beats from perceptions
+            processed_beats = set(p.beat for p in self.current_beat_context.new_perceptions)
+            for beat in processed_beats:
+                history.mark_beat_processed(beat)
+                logger.info(f"[Beat {beat_number}] Marked beat {beat} as processed")
+
+        # Phase 2e: LLM decision making
         if self.current_beat_context.new_perceptions:
             logger.info(f"[Beat {beat_number}] Making decision using LLM...")
             logger.info(f"[Beat {beat_number}] Context summary:")
@@ -229,6 +276,14 @@ class BeingLifecycleManager:
             await self._generate_and_send_response()
         else:
             logger.info(f"[Beat {beat_number}] No new perceptions, decision: DO NOTHING")
+
+    def _should_update_simple_memory(self, beat_number: int) -> bool:
+        """Check if Simple Memory should be updated (every 16 beats)."""
+        return beat_number > 0 and beat_number % 16 == 0
+
+    def _should_update_complex_memory(self, beat_number: int) -> bool:
+        """Check if Complex Memory should be updated (every 256 beats)."""
+        return beat_number > 0 and beat_number % 256 == 0
 
     async def _generate_and_send_response(self) -> None:
         """Generate a response using LLM and send it back."""
@@ -256,6 +311,20 @@ class BeingLifecycleManager:
 
         logger.info(f"[Beat {beat_number}] Calling LLM for response generation...")
 
+        # Prepare request data for logging
+        request_data = {
+            'being_id': self.being.id,
+            'identity': self.identity.get_identity_context(),
+            'memory_context': context,
+            'new_messages': new_messages,
+            'timestamp': datetime.utcnow().isoformat()
+        }
+
+        # Save LLM request
+        from .perception import PerceptionHistory
+        history = PerceptionHistory(self.being.storage_path)
+        history.save_llm_request(beat_number, request_data)
+
         # Generate response
         try:
             response = await self.llm_client.generate_response(
@@ -264,6 +333,13 @@ class BeingLifecycleManager:
                 memory_context=context,
                 new_messages=new_messages
             )
+
+            # Save LLM response
+            response_data = {
+                'response': response,
+                'timestamp': datetime.utcnow().isoformat()
+            }
+            history.save_llm_response(beat_number, response_data)
 
             if response.get('type') == 'message' and response.get('content'):
                 content = response['content']
@@ -275,6 +351,12 @@ class BeingLifecycleManager:
 
         except Exception as e:
             logger.error(f"[Beat {beat_number}] Error generating response: {e}")
+            # Save error as response
+            error_data = {
+                'error': str(e),
+                'timestamp': datetime.utcnow().isoformat()
+            }
+            history.save_llm_response(beat_number, error_data)
             # Don't send error to user, just log it
 
     async def _send_message(self, content: str) -> None:

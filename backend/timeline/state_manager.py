@@ -32,6 +32,12 @@ class StateManager:
             storage_base=self.storage_base
         )
 
+        # Set primary language from config
+        if config and config.identity_configuration:
+            being.state.primary_language = config.identity_configuration.primary_language or "zh"
+        else:
+            being.state.primary_language = "zh"
+
         # Create storage directories
         being.storage_path.mkdir(parents=True, exist_ok=True)
         (being.storage_path / 'memory').mkdir(exist_ok=True)
@@ -49,9 +55,9 @@ class StateManager:
                 'description': config.description
             }, f, indent=2)
 
-        # Create empty perception history
-        perception_file = being.storage_path / 'perception_history.jsonl'
-        perception_file.touch()
+        # Create perception history directory
+        perception_history_dir = being.storage_path / 'perception_history'
+        perception_history_dir.mkdir(exist_ok=True)
 
         return being
 

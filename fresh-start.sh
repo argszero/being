@@ -1,0 +1,1 @@
+bash stop.sh;trash ~/.being/universes/;trash logs/*.log ;bash start.sh

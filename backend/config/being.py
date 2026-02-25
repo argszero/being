@@ -76,6 +76,7 @@ class IdentityConfiguration:
     ethical_boundaries: str = ""
     primary_goals: list[str] = field(default_factory=list)
     communication_style: str = ""
+    primary_language: str = "zh"  # Primary language: "zh" for Chinese, "en" for English
 
     @classmethod
     def from_dict(cls, data: dict) -> 'IdentityConfiguration':
@@ -83,7 +84,8 @@ class IdentityConfiguration:
             core_personality=data.get('core_personality', ''),
             ethical_boundaries=data.get('ethical_boundaries', ''),
             primary_goals=data.get('primary_goals', []),
-            communication_style=data.get('communication_style', '')
+            communication_style=data.get('communication_style', ''),
+            primary_language=data.get('primary_language', 'zh')
         )
 
 

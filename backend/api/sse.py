@@ -199,24 +199,36 @@ async def stream_being_updates(universe_id: str, being_id: str, last_beat: int =
 
     async def update_generator() -> AsyncGenerator[str, None]:
         current_beat = current_timeline_beat
-        last_timestamp = ""
         perception_history = PerceptionHistory(being.storage_path)
         poll_count = 0
+        sent_ids = set()  # Track sent perception IDs to avoid duplicates
 
         try:
             while True:
                 poll_count += 1
                 if poll_count <= 5 or poll_count % 10 == 0:  # Log first 5 and every 10th
-                    logger.info(f"[SSE] Poll #{poll_count}: checking for new perceptions since beat={current_beat}, timestamp={last_timestamp or 'None'}")
+                    logger.info(f"[SSE] Poll #{poll_count}: checking for new perceptions since beat={current_beat}")
 
-                # Check for new perceptions using composite (beat, timestamp) filtering
-                entries = perception_history.read_since(current_beat, last_timestamp if last_timestamp else None)
+                # Read all unprocessed beats
+                unprocessed = perception_history.read_unprocessed_beats()
+
+                # Flatten and filter by beat
+                entries = []
+                for beat, perceptions in sorted(unprocessed.items()):
+                    if beat >= current_beat:
+                        entries.extend(perceptions)
 
                 if entries:
                     logger.info(f"[SSE] Poll #{poll_count}: Found {len(entries)} new entries")
                     for entry in entries:
+                        # Skip already sent perceptions
+                        if entry.id in sent_ids:
+                            continue
+                        sent_ids.add(entry.id)
+
                         data = {
                             "type": "perception",
+                            "id": entry.id,
                             "beat": entry.beat,
                             "timestamp": entry.timestamp.isoformat() if entry.timestamp else datetime.utcnow().isoformat(),
                             "perception_type": entry.type,
@@ -225,16 +237,11 @@ async def stream_being_updates(universe_id: str, being_id: str, last_beat: int =
                         }
                         yield f"data: {json.dumps(data)}\n\n"
                         logger.info(f"[SSE] Sent event: beat={entry.beat}, source={entry.source}, content={str(entry.content)[:50]}...")
-                        # Update tracking for composite key
+
+                        # Update tracking
                         if entry.beat > current_beat:
                             current_beat = entry.beat
-                            last_timestamp = entry.timestamp.isoformat() if entry.timestamp else ""
-                            logger.info(f"[SSE] Updated tracking: new beat={current_beat}, timestamp={last_timestamp}")
-                        elif entry.timestamp:
-                            entry_ts = entry.timestamp.isoformat()
-                            if entry_ts > last_timestamp:
-                                last_timestamp = entry_ts
-                                logger.info(f"[SSE] Updated timestamp: beat={current_beat}, new timestamp={last_timestamp}")
+                            logger.info(f"[SSE] Updated tracking: new beat={current_beat}")
                 elif poll_count <= 5:
                     logger.info(f"[SSE] Poll #{poll_count}: No new entries found")
 

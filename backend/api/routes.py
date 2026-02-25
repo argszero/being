@@ -285,7 +285,10 @@ async def send_message(universe_id: str, being_id: str, request: SendMessageRequ
 
 @router.get("/universes/{universe_id}/beings/{being_id}/perceptions")
 async def get_perceptions(universe_id: str, being_id: str, since_beat: int = Query(0)):
-    """Get perceptions for a Being since a given beat."""
+    """Get perceptions for a Being since a given beat.
+
+    Returns all unprocessed perceptions from beats >= since_beat.
+    """
     if not state_manager:
         raise HTTPException(status_code=500, detail="API not initialized")
 
@@ -296,7 +299,15 @@ async def get_perceptions(universe_id: str, being_id: str, since_beat: int = Que
     from being.perception import PerceptionHistory
 
     history = PerceptionHistory(being.storage_path)
-    entries = history.read_since(since_beat)
+
+    # Read all unprocessed beats
+    unprocessed = history.read_unprocessed_beats()
+
+    # Filter by since_beat and flatten
+    entries = []
+    for beat, perceptions in sorted(unprocessed.items()):
+        if beat >= since_beat:
+            entries.extend(perceptions)
 
     return {
         "being_id": being_id,
@@ -304,6 +315,7 @@ async def get_perceptions(universe_id: str, being_id: str, since_beat: int = Que
         "count": len(entries),
         "perceptions": [
             {
+                "id": e.id,
                 "beat": e.beat,
                 "timestamp": e.timestamp.isoformat(),
                 "type": e.type,

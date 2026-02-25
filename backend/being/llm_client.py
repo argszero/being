@@ -27,7 +27,7 @@ class LLMClient:
         self,
         messages: list[dict],
         temperature: float = 0.7,
-        max_tokens: int = 2000,
+        max_tokens: Optional[int] = None,
         stream: bool = False
     ) -> str:
         """
@@ -36,7 +36,7 @@ class LLMClient:
         Args:
             messages: List of message dicts with 'role' and 'content'
             temperature: Sampling temperature
-            max_tokens: Maximum tokens to generate
+            max_tokens: Maximum tokens to generate (None for no limit)
             stream: Whether to stream the response
 
         Returns:
@@ -51,9 +51,11 @@ class LLMClient:
             "model": self.model,
             "messages": messages,
             "temperature": temperature,
-            "max_tokens": max_tokens,
             "stream": stream
         }
+        # Only add max_tokens if it's not None
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
 
         logger.info(f"[LLM Call] Model: {self.model}, Messages: {len(messages)}")
 
@@ -69,16 +71,21 @@ class LLMClient:
                     raise Exception(f"LLM API error {response.status}: {error_text}")
 
                 data = await response.json()
-                content = data["choices"][0]["message"]["content"]
-                logger.info(f"[LLM Response] Length: {len(content)} chars")
-                return content
+                logger.debug(f"[LLM Raw Response] {json.dumps(data, ensure_ascii=False)[:500]}")
+                content = data["choices"][0]["message"].get("content", "")
+                if content is None:
+                    content = ""
+                    logger.warning("[LLM Response] Content is None, returning empty string")
+                logger.info(f"[LLM Response] Length: {len(content)} chars, Content: {content[:100] if content else '(empty)'}")
+                # Return both content and raw response for logging
+                return {"content": content, "raw_response": data}
 
     async def complete_with_tools(
         self,
         messages: list[dict],
         tools: Optional[list[dict]] = None,
         temperature: float = 0.7,
-        max_tokens: int = 2000
+        max_tokens: Optional[int] = None
     ) -> dict:
         """
         Call LLM API with tool support.
@@ -94,9 +101,11 @@ class LLMClient:
         payload = {
             "model": self.model,
             "messages": messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens
+            "temperature": temperature
         }
+        # Only add max_tokens if it's not None
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
 
         if tools:
             payload["tools"] = tools
